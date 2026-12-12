@@ -1,122 +1,67 @@
-# Antigravity Agent Guidelines for WP Agent Bridge
+# AGENTS.md — WP Agent Bridge (`woo-get-data-for-ai` v1.46.0)
 
-## 🚨 MANDATORY AUTOMATIC RELEASE DIRECTIVE (USER INSTRUCTION)
-
-Whenever you finish working on a new feature, improvement, or bugfix in this codebase:
-
-**YOU MUST SYSTEMATICALLY AND AUTOMATICALLY PUBLISH A NEW GITHUB RELEASE BEFORE ENDING YOUR WORK.**
-
-Do not ask the user for permission or wait for them to request it; execute this protocol as the mandatory final step of any coding task:
-
-1. **Version Bump**:
-   - Increment the semantic version in `woo-get-data-for-ai/woo-get-data-for-ai.php` (both plugin header `Version: X.Y.Z` and constant `WOO_GET_DATA_AI_VERSION`).
-2. **Synchronize Procedural Playbooks & Skills (The MECE 7 Master Pillars Principle)**:
-   - Whenever adding or changing endpoints or diagnostic capabilities, integrate the endpoint into one of the **7 Strategic MECE Master Pillars** in `includes/class-playbooks.php`.
-   - **CRITICAL ANTI-PROLIFERATION MANDATE**: Do **NOT** create an 8th or ad-hoc micro-playbook. Every diagnostic capability must naturally fit into one of the 7 MECE pillars to keep LLM context light, avoid prompt dilution, and prevent trigger collisions.
-3. **Synchronize Internationalization (i18n) & Loco Translate (MANDATORY)**:
-   - Whenever any user-facing text, label, badge, button, description, error message, or notice is added or modified in PHP views or JS:
-     - Always wrap all PHP strings in standard gettext functions (`__()`, `_e()`, `esc_html__()`, `esc_html_e()`, `esc_attr__()`, `esc_attr_e()`, etc.) with domain `'woo-get-data-for-ai'`.
-     - In JS, pass strings via `agentBridgeData` in `Admin_Settings::enqueue_assets()` (never hardcode English strings in JavaScript).
-     - **Execute `php cli/sync-i18n.php` (or `npm run i18n` in `cli/`)** to automatically regenerate `languages/woo-get-data-for-ai.pot`, update `languages/woo-get-data-for-ai-fr_FR.po`, and compile binary `languages/woo-get-data-for-ai-fr_FR.mo`.
-     - Ensure French translation coverage remains at **100%**. Add any new French translations to `cli/translations-fr.php`.
-   > ⚠️ **CRITICAL WHY**: Loco Translate on client sites (e.g. conforama.re) and native WordPress French locale rely strictly on up-to-date `.pot`, `.po`, and compiled binary `.mo` files in `woo-get-data-for-ai/languages/`. If this step is omitted, production sites running in French display untranslated English strings and Loco Translate cannot synchronize new strings.
-4. **Update Documentation**:
-   - Update `PROJECT_CONTEXT.md` (permissions matrix, endpoint catalog, playbooks list, i18n status, version).
-   - Update `README.md` (capabilities, REST API table, playbooks, CLI usage, version).
-   - Update `cli/sync.js` if new endpoints were introduced.
-5. **Commit & Push**:
-   ```bash
-   git add .
-   git commit -m "feat(<module>): ... (vX.Y.Z)"
-   git push origin main
-   ```
-6. **Generate Release Archive**:
-   ```bash
-   # CRITICAL: Do NOT use PowerShell Compress-Archive! On Windows, Compress-Archive stores backslashes (\)
-   # which breaks file paths on Linux servers (e.g. conforama.re) during WordPress unzip_file().
-   # Always use standard tar (natively available on Windows 10/11 & Linux) to enforce forward slashes (/):
-   tar -a -cf woo-get-data-for-ai.zip woo-get-data-for-ai
-   ```
-7. **Publish GitHub Release**:
-   ```bash
-   gh release create vX.Y.Z woo-get-data-for-ai.zip --title "vX.Y.Z - <Summary>" --notes "..."
-   ```
-
-> ⚠️ **CRITICAL WHY**: The plugin uses `plugin-update-checker` (PUC v5.6). Client WordPress sites will **ONLY** trigger and install auto-updates if a formal GitHub Release tag exists with the `woo-get-data-for-ai.zip` asset attached. Without this, client sites never receive the updates. Also, archives must use forward slashes (`/`) so Linux unzippers don't flatten files or fail class autoloading.
+> **Règle de maintenance du contexte** : Ce fichier est plafonné à **`<= 15 000` octets** (Profil 2 — Extension publique SOYOO). Zéro secret, token, URL ou donnée client dans ce dépôt public (`SOYOO974/woo-get-data-for-ai`). Tout détail long va dans [`docs/architecture/`](docs/architecture/) (`<= 40 Ko`/fichier).
 
 ---
 
-## ⚡ MANDATORY ARCHITECTURAL DIRECTIVE: ZERO BLOAT & ANTI-"USINE À GAZ" (TOP PRIORITY)
+## 1. Invariants Techniques Non-Négociables & Garde-Fous
 
-As the plugin evolves and more inspection endpoints are added over time, **preventing the plugin from ever becoming an "usine à gaz" (a bloated, over-engineered, convoluted system) is a MANDATORY TOP PRIORITY during all developments.**
-
-The plugin MUST always remain ultra-efficient, fast, laser-focused, and lightweight.
-
-### 🛡️ Non-Negotiable Anti-Bloat Rules for Developers & AI Agents:
-
-1. **Avoid Over-Engineering & Unnecessary Complexity**:
-   - Keep the codebase simple, direct, and easily maintainable.
-   - Refuse over-engineering, multi-layered abstractions, unnecessary wrappers, or complex architectural design patterns where clean, native WordPress/PHP patterns work best.
-   - Do NOT add endpoints or options just because we can. Every new endpoint must serve a concrete, high-value diagnostic or context-fetching purpose for AI agents and developers. Refuse feature creep.
-
-2. **Ultra-Lean Runtime Footprint & High Efficiency**:
-   - **Zero Idle Impact**: The plugin runs on live production e-commerce stores. Its footprint must be practically invisible when idle (zero heavy background crons, zero continuous background polling, zero unsolicited external API calls, zero clutter in `wp_options` autoload).
-   - **Blazing-Fast Execution**: Every REST request must return within milliseconds while consuming minimal server RAM and CPU.
-   - **Memory-Safe by Design**: Strictly enforce streaming (`fseek`) for logs and files, require sensible default pagination limits (`limit`, `offset`), select only necessary columns/fields, and never load unbounded collections of orders or products into PHP memory.
-
-3. **Modular, Self-Contained & Defensive Independence**:
-   - Keep controllers standalone, isolated, and cleanly decoupled under `includes/api/`.
-   - Always verify dependencies defensively (e.g., `class_exists()`, `is_plugin_active()`, or database table existence) before executing queries.
-   - Zero bulky third-party SDK dependencies or bloated vendor libraries. Keep the plugin ZIP small, clean, and fast to download and unpack.
-
-4. **Strictly Read-Only (Diagnostic Instrument Only)**:
-   - WP Agent Bridge is an inspection window and context provider, NOT a remote site management, automation, or code execution suite. Never introduce write/POST/PUT/mutation endpoints.
-
-5. **Pre-Implementation Sanity Check (The "Usine à Gaz" Filter)**:
-   - Before implementing any new endpoint, controller, or feature, always evaluate:
-     - *Does this solve a genuine diagnostic or technical audit need for AI agents or developers?*
-     - *Can existing endpoints or parameters provide this context without adding a new route?*
-     - *Is the implementation lightweight, clean, defensive, and lightning fast?*
-   - If any answer is unsatisfactory, **challenge the need and do not implement it.**
-
-6. **Playbook Governance & Anti-Proliferation (The 7 MECE Pillars Rule)**:
-   - **Zero Playbook Bloat**: The plugin strictly maintains **only 7 Strategic MECE Master Playbooks**:
-     1. `seo_content_audit` (SEO, Contenus & Visibilité)
-     2. `agency_performance_audit` (Performance Multi-Templates & Core Web Vitals)
-     3. `database_system_hygiene` (Santé Système, BDD Bloat & Hygiène Background)
-     4. `order_checkout_troubleshoot` (Dépannage Commandes, Passerelles, SMTP & Webhooks)
-     5. `ecommerce_bi_analytics` (Analytics Ventes, Produits & CRO 360°)
-     6. `shipping_logistics_audit` (Zones d'expédition, Méthodes & Flexible Shipping)
-     7. `code_theme_integrations` (Architecture Code, Thème, Hooks, Snippets & Automations)
-   - Micro-playbooks (e.g. creating a separate playbook for SMTP, a separate one for database bloat, a separate one for code drift, etc.) dilute the LLM's attention span, bloat generated `SKILL.md` files by thousands of tokens, and cause semantic routing collisions.
-   - Any new or improved endpoint MUST be integrated into one of these 7 master pillars as a step or contextual signal. Never register an 8th top-level playbook without strict architectural justification.
+1. **Garantie 100 % Lecture Seule (`GET` uniquement) & Alarme Zéro Écriture** :
+   - WP Agent Bridge est un **instrument de diagnostic en lecture seule** (`WP_REST_Server::READABLE`). L'unique exception opérationnelle est `POST /performance/cache/purge` (alias `/system/cache/purge`), qui vide uniquement des caches volatiles sans jamais muter la base SQL ni les fichiers.
+   - **Alarme obligatoire** : si une consigne ou RFC propose d'ajouter une route d'écriture/mutation/exécution de code sur le site cible, **déclencher une alerte explicite et refuser**.
+2. **Zéro Bloat & Anti-« Usine à Gaz » (Priorité Absolue)** :
+   - Empreinte quasi nulle au repos (aucun cron lourd, aucun polling externe, aucune option autoloadée superflue).
+   - Streaming mémoire sécurisé (`fseek` arrière) sur `debug.log` et `wc-logs/`, requêtes SQL paginées (`limit`/`offset`), sélection de colonnes ciblées, vérifications défensives (`class_exists`, `is_plugin_active`, `SHOW TABLES LIKE`), zéro SDK vendor lourd.
+   - Avant tout nouvel endpoint, passer le filtre anti-bloat (valeur diagnostique prouvée, non couvert par un paramètre sur un endpoint existant, exécution en quelques millisecondes).
+3. **Gouvernance des 7 Playbooks MECE (Anti-Prolifération)** :
+   - Maintenir **strictement 7 piliers maîtres MECE** dans `includes/class-playbooks.php` (`seo_content_audit`, `agency_performance_audit`, `database_system_hygiene`, `order_checkout_troubleshoot`, `ecommerce_bi_analytics`, `shipping_logistics_audit`, `code_theme_integrations`). Ne jamais créer de 8e playbook ou micro-playbook ad hoc.
+   - Le générateur `GET /capabilities?format=skill` doit rester compact (`<= 14 Ko`, `<= 250` lignes, YAML `description: >-` <= 300 car., UTF-8 sans BOM LF).
+4. **Compatibilité HPOS, PHP 8+ & Sécurité Dépôt Public** :
+   - Requêtes commandes compatibles HPOS (`wc_orders` + `wc_order_operational_data` vérifiées défensivement, `wc_get_orders()`, `wc_get_is_paid_statuses()`).
+   - PHP 8+ : encapsuler les `sanitize_callback` REST natifs (`floatval`/`intval`) dans des closures ; `Redaction::redact_data()` protège contre les cycles (`spl_object_id`), profondeur `>= 20`, propriétés manglées (`\0`) et `\UnitEnum`.
+   - Dépôt public : **zéro domaine client**, zéro token live, zéro PII ; utiliser `https://example.com` dans tout exemple.
+5. **Internationalisation Obligatoire (`woo-get-data-for-ai`) & Loco Translate** :
+   - 100 % des chaînes UI PHP en gettext (`esc_html__()`, `esc_html_e()`, `esc_attr__()`, `_n()`, `_x()`, domaine `'woo-get-data-for-ai'`) et JS via `wp_localize_script(..., 'agentBridgeData', ...)`.
+   - Exécuter systématiquement `php cli/sync-i18n.php` (régénère `.pot`, fusionne `cli/translations-fr.php` → `-fr_FR.po`, compile `-fr_FR.mo` + `-fr_FR.l10n.php`) et maintenir **100 % de couverture française**.
+6. **Distribution PUC v5.6 & Archive ZIP POSIX Obligatoire** :
+   - **Interdiction absolue de `Compress-Archive` PowerShell** (antislashs `\` cassant Linux).
+   - Toujours packager via `tar -a -cf woo-get-data-for-ai.zip woo-get-data-for-ai` et publier une **GitHub Release** formelle avec `woo-get-data-for-ai.zip` attaché (`enableReleaseAssets()`).
 
 ---
 
-## 🌐 MANDATORY INTERNATIONALIZATION & LOCO TRANSLATE DIRECTIVE (ANTI-REGRESSION)
+## 2. Architecture & Clés
 
-To ensure client sites (e.g. conforama.re) and WordPress administrators never see untranslated English strings in the administration interface or experience sync issues with **Loco Translate**:
+| Fichier / Dossier | Rôle / Portée |
+| :--- | :--- |
+| [`woo-get-data-for-ai/woo-get-data-for-ai.php`](woo-get-data-for-ai/woo-get-data-for-ai.php) | Bootstrap (`Version`, `WOO_GET_DATA_AI_VERSION`), PUC v5.6, helper global `soyoo_is_guardian_probe()`. |
+| [`woo-get-data-for-ai/includes/class-plugin.php`](woo-get-data-for-ai/includes/class-plugin.php) | Enregistrement des contrôleurs REST (`agent-bridge/v1/`) et hooks init. |
+| [`woo-get-data-for-ai/includes/api/`](woo-get-data-for-ai/includes/api/) | Contrôleurs REST autonomes lecture seule (`system`, `theme`, `code`, `elementor`, `snippets`, `logs`, `scheduler`, `flowmattic`, `analytics`, `meta`, `woocommerce`, `content`, `performance`, `pmpro`, `masterstudy`, `tracking`, `guardian`). |
+| [`woo-get-data-for-ai/includes/class-security.php`](woo-get-data-for-ai/includes/class-security.php) & [`class-redaction.php`](woo-get-data-for-ai/includes/class-redaction.php) | Token hex 64 car. (`wp_agent_bridge_token` / `WP_AGENT_BRIDGE_TOKEN`), anti-brute-force (5 échecs → 30 min), rate limit 300 req/min, caviardage récursif secrets/PII, sandbox `realpath()`. |
+| [`woo-get-data-for-ai/includes/class-permissions.php`](woo-get-data-for-ai/includes/class-permissions.php) & [`class-playbooks.php`](woo-get-data-for-ai/includes/class-playbooks.php) | Matrice granulaire des modules (auto-génération Tab 2) et moteur des 7 playbooks MECE + export `?format=skill`. |
+| [`woo-get-data-for-ai/includes/class-change-journal.php`](woo-get-data-for-ai/includes/class-change-journal.php) | Journal passif non autoloadé (`wp_agent_bridge_change_journal`, FIFO 300) et `wp_agent_bridge_mail_failures` (100 entrées) pour `/guardian/snapshot`. |
+| [`woo-get-data-for-ai/includes/admin/`](woo-get-data-for-ai/includes/admin/) | Interface Settings > Agent Bridge (5 onglets : General, Permissions, AI Onboarding, Access Logs `{$wpdb->prefix}agent_bridge_logs`, Docs). |
+| [`cli/sync.js`](cli/sync.js), [`cli/sync-i18n.php`](cli/sync-i18n.php), [`cli/translations-fr.php`](cli/translations-fr.php) | Client CLI local (`pull:*`, `purge:cache`) et générateur i18n `.pot`/`.po`/`.mo`/`.l10n.php`. |
 
-### 🛡️ Non-Negotiable Translation Rules:
+---
 
-1. **Zero Raw User-Facing Strings in PHP**:
-   - Every single user-facing string (tab title, badge, button, description, table header, settings label, notice, or diagnostic message) MUST be wrapped in standard WordPress gettext functions:
-     - `esc_html__()` or `esc_html_e()` for standard HTML output.
-     - `esc_attr__()` or `esc_attr_e()` for HTML attributes and input values.
-     - `_n()` for plural-dependent numbers.
-     - `_x()` for disambiguated contextual strings.
-   - Text domain MUST strictly be `'woo-get-data-for-ai'`.
+## 3. Checklist Pré-Release en 7 Points
 
-2. **Zero Hardcoded Strings in JavaScript**:
-   - In `assets/js/admin.js`, NEVER write raw English strings for alerts, confirmation modals, button states, or error messages.
-   - Pass all dynamic and UI strings through `wp_localize_script('agent-bridge-admin-js', 'agentBridgeData', [...])` in `Admin_Settings::enqueue_assets()`.
+- [ ] `php -l` valide sur 100 % des fichiers PHP modifiés et zéro secret/domaine client dans `git diff`.
+- [ ] Version incrémentée dans `woo-get-data-for-ai/woo-get-data-for-ai.php` (`Version: X.Y.Z` et `WOO_GET_DATA_AI_VERSION`).
+- [ ] Tout nouvel endpoint intégré dans l'un des **7 playbooks MECE** (`class-playbooks.php`), la matrice `class-permissions.php`, `tab-ai-prompt.php`, `tab-docs.php` et `cli/sync.js`.
+- [ ] `php cli/sync-i18n.php` exécuté avec **100 % de couverture française** (`languages/woo-get-data-for-ai.{pot,-fr_FR.po,-fr_FR.mo,-fr_FR.l10n.php}` à jour).
+- [ ] Documentation synchronisée : `docs/architecture/` (`02-rest-api-and-playbooks.md`, `03-release-history.md`), `README.md` et `ROADMAP.md`.
+- [ ] Commit conventionnel (`feat(<module>): ... (vX.Y.Z)`) + `git push origin main`.
+- [ ] Archive ZIP POSIX (`tar -a -cf woo-get-data-for-ai.zip woo-get-data-for-ai`) + `gh release create vX.Y.Z woo-get-data-for-ai.zip --title "vX.Y.Z - <Summary>" --notes "..."`.
 
-3. **Systematic Automated Sync Before Release (`php cli/sync-i18n.php`)**:
-   - Whenever any UI file (`includes/admin/views/*.php`), class (`class-admin-settings.php`, `class-permissions.php`, `class-playbooks.php`), or JS file is touched:
-     - Run `php cli/sync-i18n.php` (or `npm run i18n` in `cli/`).
-     - This script automatically:
-       1. Scans all PHP files for gettext tokens.
-       2. Regenerates the master template `woo-get-data-for-ai/languages/woo-get-data-for-ai.pot`.
-       3. Merges existing translations with `cli/translations-fr.php` into `woo-get-data-for-ai-fr_FR.po`.
-       4. Compiles the binary `woo-get-data-for-ai-fr_FR.mo` file natively.
-     - If any string is reported as untranslated, add its French translation to `cli/translations-fr.php` and re-run the sync until coverage reaches **100%**.
+---
+
+## 4. Table de Routage Obligatoire (`docs/architecture/`)
+
+| Document (`<= 40 Ko`) | Contenu technique | Quand le lire obligatoirement |
+| :--- | :--- | :--- |
+| [`docs/architecture/01-architecture-security-and-admin.md`](docs/architecture/01-architecture-security-and-admin.md) | Contraintes sécurité/dépôt public, protocole 8 étapes d'ajout de module, spécification des 5 onglets Admin, moteur Redaction/Anti-Brute-Force et client CLI `cli/sync.js`. | **Avant d'ajouter un module/contrôleur, de modifier l'admin, la sécurité ou le CLI**. |
+| [`docs/architecture/02-rest-api-and-playbooks.md`](docs/architecture/02-rest-api-and-playbooks.md) | Catalogue exhaustif des endpoints REST (`agent-bridge/v1/`) et détail des 7 Playbooks MECE + générateur `?format=skill`. | **Avant toute évolution d'endpoint REST, de paramètre de requête ou de playbook**. |
+| [`docs/architecture/03-release-history.md`](docs/architecture/03-release-history.md) | Journal technique des releases récentes (`v1.42.0` → `v1.46.0`) et décisions anti-régression associées. | **Avant un diagnostic de régression ou la rédaction des notes d'une nouvelle release**. |
+| [`ROADMAP.md`](ROADMAP.md) | Prochaines releases, correctifs prioritaires et backlog produit/agence (LTD, White-Label, Multi-Tokens, MCP). | **Pour prioriser une évolution ou consigner une idée produit**. |
+| [`README.md`](README.md) | Documentation publique complète du dépôt GitHub. | **À synchroniser lors de tout ajout d'endpoint ou commande CLI**. |
