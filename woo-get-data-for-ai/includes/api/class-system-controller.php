@@ -370,6 +370,17 @@ class System_Controller extends Rest_Controller {
                 ];
             }
 
+            // Core WooCommerce page paths (localized slugs: cart, checkout, myaccount, shop)
+            if (function_exists('wc_get_page_permalink')) {
+                $wc_pages = [];
+                foreach (['cart', 'checkout', 'myaccount', 'shop'] as $page_key) {
+                    $perm = (string) wc_get_page_permalink($page_key);
+                    $path = $perm !== '' ? wp_parse_url($perm, PHP_URL_PATH) : null;
+                    $wc_pages[$page_key] = (is_string($path) && $path !== '') ? '/' . trim($path, '/') . '/' : null;
+                }
+                $wc_info['wc_pages'] = $wc_pages;
+            }
+
             // Payment Gateways (masked credentials)
             if (WC()->payment_gateways()) {
                 $gateways = WC()->payment_gateways()->payment_gateways();

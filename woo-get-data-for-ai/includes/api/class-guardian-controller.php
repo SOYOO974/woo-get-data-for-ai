@@ -113,6 +113,7 @@ class Guardian_Controller extends Rest_Controller {
 
         $sections = [
             'php'       => 'section_php',
+            'cache'     => 'section_cache',
             'payments'  => 'section_payments',
             'orders'    => 'section_orders',
             'alma'      => 'section_alma',
@@ -150,6 +151,7 @@ class Guardian_Controller extends Rest_Controller {
                 'top'            => $this->top,
                 'generated_at'   => $this->iso($now),
                 'urls'           => $this->store_urls(),
+                'wc_pages'       => $this->store_wc_pages(),
                 'duration_ms'    => (int) round((microtime(true) - $started) * 1000),
                 'timings'        => $timings,
                 'cached'         => false,
@@ -236,16 +238,36 @@ class Guardian_Controller extends Rest_Controller {
     }
 
     /**
-     * Localized storefront URLs so visitor probes never guess paths (e.g. /commande/).
+     * Localized storefront URLs so visitor probes never guess paths (e.g. /commande/, /tableau-de-bord/).
      *
-     * @return array{cart: ?string, checkout: ?string, shop: ?string}
+     * @return array{cart: ?string, checkout: ?string, myaccount: ?string, shop: ?string}
      */
     private function store_urls() {
         return [
-            'cart'     => function_exists('wc_get_cart_url') ? (string) wc_get_cart_url() : null,
-            'checkout' => function_exists('wc_get_checkout_url') ? (string) wc_get_checkout_url() : null,
-            'shop'     => function_exists('wc_get_page_permalink') ? (string) wc_get_page_permalink('shop') : null,
+            'cart'      => function_exists('wc_get_page_permalink') ? (string) wc_get_page_permalink('cart') : (function_exists('wc_get_cart_url') ? (string) wc_get_cart_url() : null),
+            'checkout'  => function_exists('wc_get_page_permalink') ? (string) wc_get_page_permalink('checkout') : (function_exists('wc_get_checkout_url') ? (string) wc_get_checkout_url() : null),
+            'myaccount' => function_exists('wc_get_page_permalink') ? (string) wc_get_page_permalink('myaccount') : null,
+            'shop'      => function_exists('wc_get_page_permalink') ? (string) wc_get_page_permalink('shop') : null,
         ];
+    }
+
+    /**
+     * Normalized path slugs for core WooCommerce pages (cart, checkout, myaccount, shop).
+     *
+     * @return array{cart: ?string, checkout: ?string, myaccount: ?string, shop: ?string}
+     */
+    private function store_wc_pages() {
+        $urls  = $this->store_urls();
+        $pages = [];
+        foreach ($urls as $key => $url) {
+            if (!is_string($url) || $url === '') {
+                $pages[$key] = null;
+                continue;
+            }
+            $path = wp_parse_url($url, PHP_URL_PATH);
+            $pages[$key] = (is_string($path) && $path !== '') ? '/' . trim($path, '/') . '/' : null;
+        }
+        return $pages;
     }
 
     /**
@@ -438,11 +460,108 @@ class Guardian_Controller extends Rest_Controller {
         $ini_display = strtolower((string) ini_get('display_errors'));
 
         return [
-            'fatals_since'     => $total,
-            'fatals_top'       => array_slice(array_values($fatals), 0, 5),
-            'debug_log_bytes'  => (@is_file($debug_log) ? (int) filesize($debug_log) : null),
-            'wp_debug_display' => (bool) (defined('WP_DEBUG') && WP_DEBUG && (!defined('WP_DEBUG_DISPLAY') || WP_DEBUG_DISPLAY)),
+            'fatals_since'       => $total,
+            'fatals_top'         => array_slice(array_values($fatals), 0, 5),
+            'debug_log_bytes'    => (@is_file($debug_log) ? (int) filesize($debug_log) : null),
+            'wp_debug'           => (bool) (defined('WP_DEBUG') && WP_DEBUG),
+            'wp_debug_log'       => (bool) (defined('WP_DEBUG_LOG') && WP_DEBUG_LOG),
+            'wp_debug_display'   => (bool) (defined('WP_DEBUG') && WP_DEBUG && (!defined('WP_DEBUG_DISPLAY') || WP_DEBUG_DISPLAY)),
             'ini_display_errors' => in_array($ini_display, ['1', 'on', 'true', 'yes', 'stdout'], true),
+        ];
+    }
+
+    /**
+     * Rocket.net / WP Rocket / Elementor cache hygiene, bot ?add-to-cart flood & .htaccess timeout guard.
+     * Zero extra HTTP request, bounded I/O, zero PII.
+     *
+     * @return array
+     */
+    private function section_cache() {
+        $cdn_purge_everything = defined('CDN_HTML_PURGE_EVERYTHING') ? (bool) CDN_HTML_PURGE_EVERYTHING : null;
+
+        $cdn_debug_logs = [];
+        if (defined('WPMU_PLUGIN_DIR') && is_dir(WPMU_PLUGIN_DIR)) {
+            foreach ((array) glob(WPMU_PLUGIN_DIR . '/cdn-cache-management-debug.log*') as $f) {
+                if (is_file($f)) {
+                    $cdn_debug_logs[] = basename($f);
+                }
+            }
+        }
+
+        $elementor_cache_disabled = false;
+        if (has_filter('elementor/document/cache/is_cache_enabled')) {
+            try {
+                $elementor_cache_disabled = (apply_filters('elementor/document/cache/is_cache_enabled', true, null) === false);
+            } catch (\Throwable $e) {
+                $elementor_cache_disabled = false;
+            }
+        }
+
+        $wpr_settings   = get_option('wp_rocket_settings', null);
+        $manual_preload = is_array($wpr_settings) && isset($wpr_settings['manual_preload']) ? (bool) $wpr_settings['manual_preload'] : null;
+
+        $published_products = null;
+        if ($this->is_wc()) {
+            $counts = wp_count_posts('product');
+            $published_products = isset($counts->publish) ? (int) $counts->publish : 0;
+        }
+
+        // Bounded scan of wc-logs/wfbt-server-side-*.log over last 24h for bot GET ?add-to-cart flood.
+        $wfbt_bot_atc_24h = 0;
+        $wc_dir = class_exists(Payment_Logs::class) ? Payment_Logs::get_wc_logs_dir() : '';
+        if ($wc_dir && is_dir($wc_dir)) {
+            $cutoff_24h = time() - DAY_IN_SECONDS;
+            $saved_since = $this->since;
+            $this->since = $cutoff_24h;
+            foreach ((array) glob($wc_dir . 'wfbt-server-side-*.log') as $f) {
+                if (is_readable($f) && filemtime($f) >= $cutoff_24h) {
+                    $this->scan_backwards($f, function ($line) use (&$wfbt_bot_atc_24h) {
+                        if (stripos($line, 'reason: bot') !== false && stripos($line, 'get_atc=yes') !== false) {
+                            $wfbt_bot_atc_24h++;
+                        }
+                    });
+                }
+            }
+            $this->since = $saved_since;
+        }
+
+        // Inspect .htaccess for SetEnv noabort 1 + max_execution_time > 300 without frontend PHP ceiling.
+        $ht_noabort = false;
+        $ht_max_exec = null;
+        $htaccess_path = ABSPATH . '.htaccess';
+        if (@is_file($htaccess_path) && is_readable($htaccess_path)) {
+            $ht_raw = @file_get_contents($htaccess_path, false, null, 0, 131072);
+            if (is_string($ht_raw) && $ht_raw !== '') {
+                $ht_noabort = (bool) preg_match('/^\s*SetEnv\s+noabort\s+1\b/im', $ht_raw);
+                if (preg_match('/^\s*php_value\s+max_execution_time\s+(\d+)/im', $ht_raw, $m)) {
+                    $ht_max_exec = (int) $m[1];
+                }
+            }
+        }
+        $has_frontend_time_limit = false;
+        if (defined('WPMU_PLUGIN_DIR') && is_dir(WPMU_PLUGIN_DIR)) {
+            foreach ((array) glob(WPMU_PLUGIN_DIR . '/*.php') as $mu_f) {
+                if (!is_readable($mu_f)) {
+                    continue;
+                }
+                $mu_raw = @file_get_contents($mu_f, false, null, 0, 65536);
+                if (is_string($mu_raw) && stripos($mu_raw, 'set_time_limit(') !== false) {
+                    $has_frontend_time_limit = true;
+                    break;
+                }
+            }
+        }
+
+        return [
+            'cdn_html_purge_everything'        => $cdn_purge_everything,
+            'cdn_debug_logs'                   => $cdn_debug_logs,
+            'elementor_document_cache_disabled' => $elementor_cache_disabled,
+            'wp_rocket_manual_preload'         => $manual_preload,
+            'published_products_count'         => $published_products,
+            'wfbt_bot_atc_24h'                 => $wfbt_bot_atc_24h,
+            'htaccess_noabort'                 => $ht_noabort,
+            'htaccess_max_execution_time'      => $ht_max_exec,
+            'has_frontend_time_limit'          => $has_frontend_time_limit,
         ];
     }
 
